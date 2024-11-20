@@ -9,6 +9,7 @@ class network::params {
     'Solaris' => '/usr/sbin/svcadm restart svc:/network/physical:default',
     'RedHat'  => $facts['os']['release']['major'] ? {
       '8'     => 'nmcli connection reload',
+      '9'     => 'nmcli connection reload',
       default => 'service network restart',
     },
     default   => 'service network restart',

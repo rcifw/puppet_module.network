@@ -281,6 +281,7 @@ define network::interface (
   Boolean $restart_all_nic = $facts['os']['family'] ? {
     'RedHat' => $facts['os']['release']['major'] ? {
       '8'     => false,
+      '9'     => false,
       default => true,
     },
     default  => true,
