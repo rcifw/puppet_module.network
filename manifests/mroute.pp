@@ -84,7 +84,7 @@ define network::mroute (
 ) {
   include ::network
   $real_reload_command = $reload_command ? {
-    undef => $facts['os']['name'] ? {
+    undef => $facts['os']['family'] ? {
         'CumulusLinux' => 'ifreload -a',
         'RedHat'       => $facts['os']['release']['major'] ? {
           '8'     => "/usr/bin/nmcli con reload ; /usr/bin/nmcli device reapply ${interface}",

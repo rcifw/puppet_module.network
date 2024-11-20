@@ -628,10 +628,11 @@ define network::interface (
 
   # Resources
   $real_reload_command = $reload_command ? {
-    undef => $facts['os']['name'] ? {
+    undef => $facts['os']['family'] ? {
         'CumulusLinux' => 'ifreload -a',
         'RedHat'       => $facts['os']['release']['major'] ? {
           '8'     => "/usr/bin/nmcli con reload ; /usr/bin/nmcli device reapply ${interface}",
+          '9'     => "/usr/bin/nmcli con reload ; /usr/bin/nmcli device reapply ${interface}",
           default => "ifdown ${interface} --force ; ifup ${interface}",
         },
         default        => "ifdown ${interface} --force ; ifup ${interface}",
