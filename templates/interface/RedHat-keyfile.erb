@@ -1,0 +1,214 @@
+<%-
+  # NetworkManager keyfile for RHEL >= 10, built from the same parameters the
+  # ifcfg template (RedHat.erb) uses. See nm-settings-keyfile(5).
+  require 'ipaddr'
+
+  yes   = lambda { |v| [true, 'yes', 'true', 'on', '1', 1].include?(v.is_a?(String) ? v.downcase : v) }
+  no    = lambda { |v| [false, 'no', 'false', 'off', '0', 0].include?(v.is_a?(String) ? v.downcase : v) }
+  blank = lambda { |v| v.nil? || v == :undef || v == '' || v == [] }
+  die   = lambda { |msg| raise Puppet::ParseError, "network::interface[#{@name}]: #{msg}" }
+
+  # --- connection type ------------------------------------------------------
+  type = @type.to_s.downcase
+  bond_opts = {}
+  if !blank.call(@bonding_opts)
+    @bonding_opts.to_s.split(/\s+/).each do |kv|
+      k, v = kv.split('=', 2)
+      bond_opts[k] = v unless k.to_s.empty?
+    end
+  else
+    {
+      'mode' => @bond_mode, 'miimon' => @bond_miimon, 'downdelay' => @bond_downdelay,
+      'updelay' => @bond_updelay, 'lacp_rate' => @bond_lacp_rate, 'primary' => @bond_primary,
+      'xmit_hash_policy' => @bond_xmit_hash_policy, 'arp_interval' => @bond_arp_interval,
+      'arp_ip_target' => @bond_arp_iptarget, 'fail_over_mac' => @bond_fail_over_mac,
+      'ad_select' => @bond_ad_select, 'use_carrier' => @use_carrier,
+      'primary_reselect' => @primary_reselect,
+    }.each { |k, v| bond_opts[k] = v unless blank.call(v) }
+  end
+
+  nm_type =
+    if yes.call(@vlan) || type == 'vlan'              then 'vlan'
+    elsif type == 'bond' || yes.call(@bonding_master) then 'bond'
+    elsif type == 'bridge'                            then 'bridge'
+    elsif type == 'infiniband'                        then 'infiniband'
+    elsif type == 'dummy'                             then 'dummy'
+    elsif type == 'ethernet'                          then bond_opts.empty? ? 'ethernet' : 'bond'
+    else die.call("type '#{@type}' is not supported with NetworkManager keyfiles (RHEL >= 10)")
+    end
+
+  # --- vlan -----------------------------------------------------------------
+  if nm_type == 'vlan'
+    vlan_id     = [@vlan_id, @vid].find { |v| !blank.call(v) }
+    vlan_parent = blank.call(@physdev) ? nil : @physdev
+    if (m = @interface.match(/\A(.+)\.(\d+)\z/))
+      vlan_parent ||= m[1]
+      vlan_id     ||= m[2]
+    elsif (m = @interface.match(/\Avlan(\d+)\z/i))
+      vlan_id     ||= m[1]
+    end
+    die.call('cannot work out the VLAN id, set vlan_id')           if blank.call(vlan_id)
+    die.call('cannot work out the VLAN parent device, set physdev') if blank.call(vlan_parent)
+  end
+
+  # --- controller (bond / bridge port) --------------------------------------
+  controller, port_type =
+    if    !blank.call(@master) then [@master, 'bond']
+    elsif !blank.call(@bridge) then [@bridge, 'bridge']
+    end
+
+  # --- IPv4 -----------------------------------------------------------------
+  to_prefix = lambda do |mask|
+    mask.to_s =~ /\A\d{1,2}\z/ ? mask.to_s : IPAddr.new(mask.to_s).to_i.to_s(2).count('1').to_s
+  end
+  ips      = [@manage_ipaddr].flatten.reject { |v| blank.call(v) }
+  masks    = [@netmask].flatten.reject { |v| blank.call(v) }
+  prefixes = [@manage_prefix].flatten.reject { |v| blank.call(v) }
+  addresses = ips.each_with_index.map do |ip, i|
+    next ip if ip.to_s.include?('/')
+    mask = prefixes[i] || masks[i] || prefixes.first || masks.first
+    die.call("no netmask or prefix for address #{ip}") if blank.call(mask)
+    "#{ip}/#{to_prefix.call(mask)}"
+  end
+
+  ipv4_method =
+    if    %w[dhcp bootp].include?(@manage_bootproto.to_s.downcase) then 'auto'
+    elsif !addresses.empty?                                        then 'manual'
+    else  'disabled'
+    end
+  dns = [@dns1, @dns2, @dns3].reject { |v| blank.call(v) }
+
+  # --- IPv6 -----------------------------------------------------------------
+  ip6_addresses = ([@ipv6addr] + [@ipv6addr_secondaries]).flatten.reject { |v| blank.call(v) }
+  ipv6_method =
+    if    !yes.call(@ipv6init)     then 'disabled'
+    elsif !ip6_addresses.empty?    then 'manual'
+    elsif no.call(@ipv6_autoconf)  then 'link-local'
+    else  'auto'
+    end
+-%>
+# File Managed by Puppet
+<% unless blank.call(@description) -%>
+# <%= @description %>
+<% end -%>
+
+[connection]
+id=<%= blank.call(@nm_name) ? @name : @nm_name %>
+<% unless blank.call(@uuid) -%>
+uuid=<%= @uuid %>
+<% end -%>
+type=<%= nm_type %>
+interface-name=<%= @interface %>
+<% if @manage_onboot.to_s == 'no' -%>
+autoconnect=false
+<% end -%>
+<% if controller -%>
+controller=<%= controller %>
+port-type=<%= port_type %>
+<% end -%>
+<% unless blank.call(@zone) -%>
+zone=<%= @zone %>
+<% end -%>
+<% if nm_type == 'infiniband' -%>
+
+[infiniband]
+transport-mode=<%= @connected_mode ? 'connected' : 'datagram' %>
+<% unless blank.call(@hwaddr) -%>
+mac-address=<%= @hwaddr %>
+<% end -%>
+<% unless blank.call(@mtu) -%>
+mtu=<%= @mtu %>
+<% end -%>
+<% elsif !blank.call(@hwaddr) || !blank.call(@macaddr) || !blank.call(@mtu) -%>
+
+[ethernet]
+<% unless blank.call(@hwaddr) -%>
+mac-address=<%= @hwaddr %>
+<% end -%>
+<% unless blank.call(@macaddr) -%>
+cloned-mac-address=<%= @macaddr %>
+<% end -%>
+<% unless blank.call(@mtu) -%>
+mtu=<%= @mtu %>
+<% end -%>
+<% end -%>
+<% if nm_type == 'vlan' -%>
+
+[vlan]
+id=<%= vlan_id %>
+parent=<%= vlan_parent %>
+<% end -%>
+<% if nm_type == 'bond' && !bond_opts.empty? -%>
+
+[bond]
+<% bond_opts.each do |k, v| -%>
+<%= k %>=<%= v %>
+<% end -%>
+<% end -%>
+<% if nm_type == 'bridge' -%>
+
+[bridge]
+<% unless blank.call(@bridge_stp) -%>
+stp=<%= yes.call(@bridge_stp) %>
+<% end -%>
+<% end -%>
+<% unless controller -%>
+
+[ipv4]
+method=<%= ipv4_method %>
+<% addresses.each_with_index do |a, i| -%>
+address<%= i + 1 %>=<%= a %>
+<% end -%>
+<% if ipv4_method == 'manual' && !blank.call(@gateway) -%>
+gateway=<%= @gateway %>
+<% end -%>
+<% if @manage_defroute.to_s == 'no' -%>
+never-default=true
+<% end -%>
+<% unless dns.empty? -%>
+dns=<%= dns.join(';') %>;
+<% end -%>
+<% unless blank.call(@domain) -%>
+dns-search=<%= @domain.to_s.split(/[\s,;]+/).join(';') %>;
+<% end -%>
+<% if ipv4_method == 'auto' && @manage_peerdns.to_s == 'no' -%>
+ignore-auto-dns=true
+<% end -%>
+<% if ipv4_method == 'auto' && !blank.call(@dhcp_hostname) -%>
+dhcp-hostname=<%= @dhcp_hostname %>
+<% end -%>
+<% unless blank.call(@metric) -%>
+route-metric=<%= @metric %>
+<% end -%>
+<% unless blank.call(@iprule) -%>
+<% @iprule.each_with_index do |r, i| -%>
+routing-rule<%= i + 1 %>=<%= r %>
+<% end -%>
+<% end -%>
+
+[ipv6]
+method=<%= ipv6_method %>
+<% if ipv6_method == 'manual' -%>
+<% ip6_addresses.each_with_index do |a, i| -%>
+address<%= i + 1 %>=<%= a %>
+<% end -%>
+<% unless blank.call(@ipv6_defaultgw) -%>
+gateway=<%= @ipv6_defaultgw %>
+<% end -%>
+<% end -%>
+<% if ipv6_method != 'disabled' && !blank.call(@ipv6_addr_gen_mode) -%>
+addr-gen-mode=<%= @ipv6_addr_gen_mode %>
+<% end -%>
+<% if ipv6_method != 'disabled' && !blank.call(@ipv6_privacy) -%>
+ip6-privacy=<%= { 'rfc3041' => 2, 'rfc4941' => 2 }.fetch(@ipv6_privacy.to_s, 0) %>
+<% end -%>
+<% end -%>
+<% unless blank.call(@nm_settings) -%>
+<% @nm_settings.each do |section, settings| -%>
+
+[<%= section %>]
+<% settings.each do |k, v| -%>
+<%= k %>=<%= v %>
+<% end -%>
+<% end -%>
+<% end -%>

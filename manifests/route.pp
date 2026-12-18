@@ -114,7 +114,8 @@ define network::route (
   Optional[Array] $cidr      = undef,
   Optional[Array] $family    = [ 'inet4' ],
   String $interface = $name,
-  Enum['present','absent'] $ensure    = 'present'
+  Enum['present','absent'] $ensure    = 'present',
+  Integer $nm_route_index_base = 500,
 ) {
 
   if $cidr {
@@ -127,23 +128,41 @@ define network::route (
 
   case $facts['os']['family'] {
     'RedHat': {
-      file { "route-${name}":
-        ensure  => $ensure,
-        mode    => '0644',
-        owner   => 'root',
-        group   => 'root',
-        path    => "/etc/sysconfig/network-scripts/route-${name}",
-        content => template('network/route-RedHat.erb'),
-        notify  => $network::manage_config_file_notify,
-      }
-      file { "route6-${name}":
-        ensure  => $ensure,
-        mode    => '0644',
-        owner   => 'root',
-        group   => 'root',
-        path    => "/etc/sysconfig/network-scripts/route6-${name}",
-        content => template('network/route6-RedHat.erb'),
-        notify  => $network::manage_config_file_notify,
+      if $network::params::nm_keyfile {
+        # A keyfile holds its routes itself: they can only be added to a
+        # connection this module manages. The reload is done by the interface.
+        if defined(Network::Interface[$interface]) {
+          if $ensure == 'present' {
+            concat::fragment { "nm-keyfile-route-${name}":
+              target  => "${network::params::nm_keyfile_dir}/${interface}.nmconnection",
+              content => template('network/route-RedHat-keyfile.erb'),
+              order   => '55',
+            }
+          }
+        } else {
+          notify { "network::route[${name}]: routes not applied, ${interface} is not managed with network::interface (declare it first: on RHEL >= 10 routes live in the connection profile)":
+            loglevel => warning,
+          }
+        }
+      } else {
+        file { "route-${name}":
+          ensure  => $ensure,
+          mode    => '0644',
+          owner   => 'root',
+          group   => 'root',
+          path    => "/etc/sysconfig/network-scripts/route-${name}",
+          content => template('network/route-RedHat.erb'),
+          notify  => $network::manage_config_file_notify,
+        }
+        file { "route6-${name}":
+          ensure  => $ensure,
+          mode    => '0644',
+          owner   => 'root',
+          group   => 'root',
+          path    => "/etc/sysconfig/network-scripts/route6-${name}",
+          content => template('network/route6-RedHat.erb'),
+          notify  => $network::manage_config_file_notify,
+        }
       }
     }
     'Suse': {

@@ -239,6 +239,15 @@
 # If defined they are set in the used template.
 #
 #
+# == Red Hat >= 10 only parameters (NetworkManager keyfiles, see README)
+#
+#  $nm_template = 'network/interface/RedHat-keyfile.erb'
+#     Template of the keyfile, used instead of $template.
+#
+#  $nm_settings = undef
+#     Hash of keyfile sections and their settings, added at the end of the
+#     connection profile. Ie: { 'ipv4' => { 'dhcp-timeout' => 60 } }
+#
 # == Red Hat zLinux on IBM ZVM/System Z (s390/s390x) only parameters
 #
 #  $subchannels = undef,
@@ -282,7 +291,7 @@ define network::interface (
     'RedHat' => $facts['os']['release']['major'] ? {
       '8'     => false,
       '9'     => false,
-      default => true,
+      default => versioncmp($facts['os']['release']['major'], '10') < 0,
     },
     default  => true,
   },
@@ -455,6 +464,10 @@ define network::interface (
   $nm_name               = undef,
   Optional[Array] $iprule                = undef,
 
+  # RedHat >= 10 specific (NetworkManager keyfiles)
+  String $nm_template           = 'network/interface/RedHat-keyfile.erb',
+  Optional[Hash[String, Hash]] $nm_settings = undef,
+
   # RedHat specific for InfiniBand
   $connected_mode        = undef,
 
@@ -626,6 +639,15 @@ define network::interface (
     default => $startmode,
   }
 
+  # RedHat >= 10: reapply changes the live device without taking it down. It
+  # fails when the device is not active (new profile, device that was down), in
+  # which case the profile is brought up, unless it is disabled or removed.
+  $nm_keyfile_id = pick($nm_name, $name)
+  $nm_keyfile_reload_command = ($ensure == 'present' and $manage_onboot != 'no') ? {
+    true    => "/usr/bin/nmcli connection reload ; /usr/bin/nmcli device reapply ${interface} || /usr/bin/nmcli connection up id '${nm_keyfile_id}'",
+    default => "/usr/bin/nmcli connection reload ; /usr/bin/nmcli device reapply ${interface} || true",
+  }
+
   # Resources
   $real_reload_command = $reload_command ? {
     undef => $facts['os']['family'] ? {
@@ -633,7 +655,10 @@ define network::interface (
         'RedHat'       => $facts['os']['release']['major'] ? {
           '8'     => "/usr/bin/nmcli con reload ; /usr/bin/nmcli device reapply ${interface}",
           '9'     => "/usr/bin/nmcli con reload ; /usr/bin/nmcli device reapply ${interface}",
-          default => "ifdown ${interface} --force ; ifup ${interface}",
+          default => $network::params::nm_keyfile ? {
+            true    => $nm_keyfile_reload_command,
+            default => "ifdown ${interface} --force ; ifup ${interface}",
+          },
         },
         default        => "ifdown ${interface} --force ; ifup ${interface}",
       },
@@ -746,13 +771,47 @@ define network::interface (
           }
         }
       }
-      file { "/etc/sysconfig/network-scripts/ifcfg-${name}":
-        ensure  => $ensure,
-        content => template($template),
-        mode    => '0644',
-        owner   => 'root',
-        group   => 'root',
-        notify  => $network_notify,
+      if $network::params::nm_keyfile {
+        # No ifcfg files on RHEL >= 10: the connection is a NetworkManager
+        # keyfile. It is a concat so that network::mroute, network::route and
+        # network::rule can add their routes and rules to it, as a keyfile
+        # (unlike ifcfg) keeps them inside the connection profile.
+        $unsupported = {
+          'team_master'      => $team_master,
+          'team_config'      => $team_config,
+          'team_port_config' => $team_port_config,
+          'devicetype'       => $devicetype,
+          'ovs_bridge'       => $ovs_bridge,
+          'peer_outer_ipaddr' => $peer_outer_ipaddr,
+          'subchannels'      => $subchannels,
+        }.filter |$k, $v| { $v != undef }
+        unless empty($unsupported) {
+          fail("network::interface[${name}]: ${join(keys($unsupported), ', ')} not supported with NetworkManager keyfiles (RHEL >= 10)")
+        }
+
+        concat { "${network::params::nm_keyfile_dir}/${name}.nmconnection":
+          ensure       => $ensure,
+          mode         => '0600',
+          owner        => 'root',
+          group        => 'root',
+          warn         => false,
+          validate_cmd => $network::params::nm_keyfile_validate_cmd,
+          notify       => $network_notify,
+        }
+        concat::fragment { "nm-keyfile-${name}":
+          target  => "${network::params::nm_keyfile_dir}/${name}.nmconnection",
+          content => template($nm_template),
+          order   => '10',
+        }
+      } else {
+        file { "/etc/sysconfig/network-scripts/ifcfg-${name}":
+          ensure  => $ensure,
+          content => template($template),
+          mode    => '0644',
+          owner   => 'root',
+          group   => 'root',
+          notify  => $network_notify,
+        }
       }
     }
 

@@ -1,0 +1,42 @@
+<%-
+  # Static routes of network::route as a NetworkManager keyfile fragment.
+  # GKeyFile merges repeated groups, so this [ipv4] adds to the one written by
+  # network::interface.
+  scopes = { 'global' => 0, 'site' => 200, 'link' => 253, 'host' => 254, 'nowhere' => 255 }
+  unset  = lambda { |v| [nil, :undef, '', false].include?(v) }
+  die    = lambda { |msg| raise Puppet::ParseError, "network::route[#{@name}]: #{msg}" }
+
+  lines = []
+  (0..(@ipaddress.length - 1)).each do |id|
+    if (@family && @family[id] == 'inet6') || @ipaddress[id].include?(':')
+      die.call("IPv6 route #{@ipaddress[id]} is not supported with NetworkManager keyfiles yet")
+    end
+    n       = @nm_route_index_base.to_i + id + 1
+    gateway = @gateway && !unset.call(@gateway[id]) ? @gateway[id] : nil
+    metric  = @metric && !unset.call(@metric[id]) ? @metric[id] : nil
+    route   = "#{@ipaddress[id]}/#{@_cidr[id]}"
+    route  += ",#{gateway || '0.0.0.0'}" if gateway || metric
+    route  += ",#{metric}" if metric
+
+    options = []
+    if @table && !unset.call(@table[id]) && @table[id].to_s != 'main'
+      die.call("NetworkManager needs a numeric routing table, got '#{@table[id]}'") unless @table[id].to_s =~ /\A\d+\z/
+      options << "table=#{@table[id]}"
+    end
+    if @scope && !unset.call(@scope[id])
+      scope = scopes.fetch(@scope[id].to_s, @scope[id])
+      die.call("unknown route scope '#{@scope[id]}'") unless scope.to_s =~ /\A\d+\z/
+      options << "scope=#{scope}"
+    end
+    options << "src=#{@source[id]}" if @source && !unset.call(@source[id])
+    options << "mtu=#{@mtu}" if @mtu
+
+    lines << "route#{n}=#{route}"
+    lines << "route#{n}_options=#{options.join(',')}" unless options.empty?
+  end
+-%>
+
+[ipv4]
+<% lines.each do |l| -%>
+<%= l %>
+<% end -%>

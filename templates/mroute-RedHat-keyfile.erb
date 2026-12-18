@@ -1,0 +1,35 @@
+<%-
+  # Static routes of network::mroute as a NetworkManager keyfile fragment.
+  # GKeyFile merges repeated groups, so this [ipv4] adds to the one written by
+  # network::interface.
+  table = [nil, :undef, '', false, 'main'].include?(@table) ? nil : @table.to_s
+  if table && table !~ /\A\d+\z/
+    raise Puppet::ParseError, "network::mroute[#{@name}]: NetworkManager needs a numeric routing table, got '#{table}'"
+  end
+
+  lines = []
+  n = @nm_route_index_base.to_i
+  @routes.each do |net, gw|
+    dest = net.to_s == 'default' ? '0.0.0.0/0' : net.to_s
+    if dest.include?(':')
+      raise Puppet::ParseError, "network::mroute[#{@name}]: IPv6 route #{dest} is not supported with NetworkManager keyfiles yet"
+    end
+    gateways = gw.is_a?(Array) ? gw : [gw]
+    gateways.each do |g|
+      n += 1
+      options = []
+      options << "table=#{table}" if table
+      # Several next hops for one destination: NetworkManager builds an ECMP
+      # route out of routes that carry a weight.
+      options << 'weight=1' if gateways.length > 1
+      # A gateway that is not an address is a device name: on-link route.
+      lines << (g.to_s =~ /\A\d/ ? "route#{n}=#{dest},#{g}" : "route#{n}=#{dest}")
+      lines << "route#{n}_options=#{options.join(',')}" unless options.empty?
+    end
+  end
+-%>
+
+[ipv4]
+<% lines.each do |l| -%>
+<%= l %>
+<% end -%>

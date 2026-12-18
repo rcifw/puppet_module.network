@@ -81,6 +81,7 @@ define network::mroute (
   $route_up_template   = undef,
   $route_down_template = undef,
   $table               = undef,
+  Integer $nm_route_index_base = 0,
 ) {
   include ::network
   $real_reload_command = $reload_command ? {
@@ -143,14 +144,32 @@ define network::mroute (
 
   case $facts['os']['family'] {
     'RedHat': {
-      file { "route-${name}":
-        ensure  => $ensure,
-        mode    => '0644',
-        owner   => 'root',
-        group   => 'root',
-        path    => "/etc/sysconfig/network-scripts/route-${name}",
-        content => template($real_route_up_template),
-        notify  => $real_config_file_notify,
+      if $network::params::nm_keyfile {
+        # A keyfile holds its routes itself: they can only be added to a
+        # connection this module manages. The reload is done by the interface.
+        if defined(Network::Interface[$interface]) {
+          if $ensure == 'present' {
+            concat::fragment { "nm-keyfile-mroute-${name}":
+              target  => "${network::params::nm_keyfile_dir}/${interface}.nmconnection",
+              content => template('network/mroute-RedHat-keyfile.erb'),
+              order   => '50',
+            }
+          }
+        } else {
+          notify { "network::mroute[${name}]: routes not applied, ${interface} is not managed with network::interface (declare it first: on RHEL >= 10 routes live in the connection profile)":
+            loglevel => warning,
+          }
+        }
+      } else {
+        file { "route-${name}":
+          ensure  => $ensure,
+          mode    => '0644',
+          owner   => 'root',
+          group   => 'root',
+          path    => "/etc/sysconfig/network-scripts/route-${name}",
+          content => template($real_route_up_template),
+          notify  => $real_config_file_notify,
+        }
       }
     }
     'Debian': {

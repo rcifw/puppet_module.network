@@ -354,7 +354,7 @@ class network (
       notify  => $network::manage_config_file_notify,
     }
     case $facts['os']['release']['major'] {
-      '7','8','9': {
+      '7','8','9','10': {
         exec { 'sethostname':
           command => "/usr/bin/hostnamectl set-hostname ${manage_hostname}",
           unless  => "/usr/bin/hostnamectl status | grep 'Static hostname: ${manage_hostname}$'",

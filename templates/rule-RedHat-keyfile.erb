@@ -1,0 +1,23 @@
+<%-
+  # Policy routing rules of network::rule as a NetworkManager keyfile fragment.
+  # GKeyFile merges repeated groups, so this [ipv4] adds to the one written by
+  # network::interface.
+  lines = []
+  @iprule.each_with_index do |rule, id|
+    if @family[id] == 'inet6'
+      raise Puppet::ParseError, "network::rule[#{@name}]: IPv6 rules are not supported with NetworkManager keyfiles yet"
+    end
+    unless rule =~ /\b(priority|pref|order)\s+\d+\b/
+      raise Puppet::ParseError, "network::rule[#{@name}]: NetworkManager needs an explicit priority in every rule ('priority 100 #{rule}')"
+    end
+    if (m = rule.match(/\b(?:table|lookup)\s+(\S+)/)) && m[1] !~ /\A(\d+|main|local|default)\z/
+      raise Puppet::ParseError, "network::rule[#{@name}]: NetworkManager needs a numeric routing table, got '#{m[1]}'"
+    end
+    lines << "routing-rule#{@nm_rule_index_base.to_i + id + 1}=#{rule}"
+  end
+-%>
+
+[ipv4]
+<% lines.each do |l| -%>
+<%= l %>
+<% end -%>
